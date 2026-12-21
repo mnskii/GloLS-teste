@@ -550,7 +550,7 @@ function driveConnectionView(configured,enrollment=''){
   $('#connectPersonalDrive')?.addEventListener('click',async()=>{const b=$('#connectPersonalDrive');b.disabled=true;try{const r=enrollment?await rpc('beginDriveFromVerification',enrollment):await rpc('beginDriveConnection',D.onlineToken);if(!/^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/.test(r.url))throw Error('Link de conexão inválido.');$('#driveConnectStatus').innerHTML='<a href="'+esc(r.url)+'" target="_blank" rel="noopener">Abrir autorização oficial do Google</a>';translateApp(app);}catch(e){$('#driveConnectStatus').textContent=appText(e.message);b.disabled=false;}});translateApp(app);
 }
 const renderBeforePersonalDrive=render;
-render=function(){if(!me()||!D.onlineToken)return renderBeforePersonalDrive();if(driveValidatedToken===D.onlineToken)return renderBeforePersonalDrive();closeRestrictedContent();app.innerHTML='<div class="login-loading" role="status" aria-label="Carregando"></div>';checkPersonalDrive();};
+render=function(){if(!me()||!D.onlineToken)return renderBeforePersonalDrive();if(driveValidatedToken===D.onlineToken){const result=renderBeforePersonalDrive();if(personalConflict&&validatedAccessToken===D.onlineToken)lsSyncStatusConflict();return result;}closeRestrictedContent();app.innerHTML='<div class="login-loading" role="status" aria-label="Carregando"></div>';checkPersonalDrive();};
 async function checkPersonalDrive(){const token=D.onlineToken;if(!token||driveCheckingToken===token)return;driveCheckingToken=token;try{const identity=await rpc('currentOnline',token);if(D.onlineToken!==token)return;if(String(me()?.email||'').trim().toLowerCase()!==identity.email)await adoptOnline(identity,token);const s=await rpc('driveConnectionStatus',token);if(D.onlineToken!==token)return;if(!s.connected||!s.configured)return driveConnectionView(s.configured);await hydratePersonalDrive();if(D.onlineToken!==token)return;driveValidatedToken=token;try{await cachePut('_offline_grant_v1',await encryptCachedBlob(new Blob([JSON.stringify({token,id:me()?.id,until:Date.now()+86400000})],{type:'application/json'})));}catch(e){}render();}catch(e){if(D.onlineToken===token){if(navigator.onLine&&/sessão online expirada|entre novamente para atualizar sua sessão/i.test(String(e.message||''))){validatedAccessToken='';driveValidatedToken='';try{await cachePut('_offline_grant_v1',null);}catch(err){}closeRestrictedContent();commit(()=>{D.session='';delete D.onlineToken;});render();return;}app.innerHTML='<p role="status">'+esc(appText(e.message))+'</p><button id="driveRetry" type="button">Tentar novamente</button><button id="driveExit" type="button">Sair da conta</button>';$('#driveRetry').onclick=checkPersonalDrive;$('#driveExit').onclick=()=>logoutAccount();}}finally{if(driveCheckingToken===token)driveCheckingToken='';}}
 adoptOnline=async function(user,token){const email=String(user.email||'').trim().toLowerCase();if(!email||!user.id||!token)throw Error('Sessão online inválida.');const previous=me(),old=D.users.find(x=>String(x.email||'').trim().toLowerCase()===email),changed=previous?.email?.toLowerCase()!==email;driveValidatedToken='';personalHydratedToken='';personalConflict=false;personalRevision=0;personalLastSignature='';clearTimeout(personalSyncTimer);D.pendingSavedRefs=[];if(changed){teamExpanded=false;scrollPage='';scrollPositions={};for(const url of mediaURLs.values())URL.revokeObjectURL(url);mediaURLs.clear();closeRestrictedContent();}return commit(()=>{const data={...user,email,id:old?.id||user.id,serverId:user.id};if(old)Object.assign(old,data);else D.users.push({...data,photo:'',bio:user.bio||''});D.session=data.id;D.onlineToken=token;D.settings={...blank().settings,...data.preferences,fontScale:data.preferences?.fontScale||1};});};
 openEmailVerification=async function(token){serviceView('Verificar e-mail','<p>Verificando link…</p>');try{await rpc('emailVerificationInfo',token);if(!serviceDialog.open)return;serviceView('Verificar e-mail','<p>Confirme seu e-mail. Sua senha será mantida. Depois, autorize o Drive na tela oficial do Google.</p><button id="confirmEmail" type="button" class="primary">Confirmar meu e-mail</button>');$('#confirmEmail').onclick=async()=>{const b=$('#confirmEmail');b.disabled=true;try{const r=await rpc('verifyEmail',token);window.LS_EMAIL_VERIFICATION_TOKEN='';serviceView('Verificar e-mail','<p>'+esc(r.message)+'</p><p>Conectar o Drive não altera a autorização de acesso ao app.</p><button id="verificationDrive" type="button" class="primary">Conectar meu Drive</button><button id="verificationDone" type="button">Ir para entrar</button>');$('#verificationDone').onclick=()=>serviceDialog.close();$('#verificationDrive').onclick=async()=>{const button=$('#verificationDrive');button.disabled=true;try{const result=await rpc('beginDriveFromVerification',r.driveEnrollment);button.outerHTML='<a class="primary" href="'+esc(result.url)+'" target="_blank" rel="noopener">Abrir autorização oficial do Google</a>';}catch(e){setServiceStatus(e.message);button.disabled=false;}};}catch(e){setServiceStatus(e.message);b.disabled=false;}};}catch(e){setServiceStatus(e.message);}translateApp(serviceDialog);};
@@ -599,23 +599,133 @@ const wireWithProtectedMedia=wire;wire=function(scope=document,append=false){wir
 const cleanupProtectedMedia=cleanup;cleanup=function(){protectedObserver?.disconnect();cleanupProtectedMedia();};
 
 var personalHydratedToken='',personalRevision=0,personalSaving=false,personalSyncTimer,personalLastSignature='',personalConflict=false;
-function personalSignature(){const u=me();if(!u)return '';return JSON.stringify({profile:{name:u.name,handle:u.handle,bio:u.bio,photo:u.photo,privacy:u.privacy,preferences:u.preferences},categories:D.profileCategories?.[u.id]||[],signs:D.signs.filter(s=>s.author===u.id).map(s=>({id:s.id,word:s.word,gif:s.gif,visibility:s.visibility,privateOverride:s.privateOverride===true,captionBackground:s.captionBackground,captionColor:s.captionColor,ownerCategoryId:s.ownerCategoryId,created:s.created})),saved:D.saved?.[u.id]||[],followed:D.followed?.[u.id]||[]});}
+function personalSignature(){const u=me();if(!u)return '';return JSON.stringify({profile:{name:u.name,handle:u.handle,bio:u.bio,photo:u.photo,privacy:u.privacy,preferences:u.preferences},categories:D.profileCategories?.[u.id]||[],signs:D.signs.filter(s=>s.author===u.id),saved:D.saved?.[u.id]||[],followed:D.followed?.[u.id]||[]});}
 async function driveAsset(key,token,id){if(!key)return '';if(String(key).startsWith('drive:'))return key;D.driveAssets=D.driveAssets||{};D.driveAssets[id]=D.driveAssets[id]||{};if(D.driveAssets[id][key])return 'drive:'+D.driveAssets[id][key];let blob;if(key.startsWith('media:'))blob=await decryptCachedMedia(await cacheGet(key));else if(/^data:image\/(gif|png|jpeg|webp);base64,/.test(key)){const split=key.split(',');blob=new Blob([Uint8Array.from(atob(split[1]),c=>c.charCodeAt(0))],{type:split[0].slice(5).split(';')[0]});}else throw Error('Mídia indisponível para sincronizar.');if(!blob)throw Error('Mídia não encontrada neste dispositivo.');const p=await photoPayload(blob),r=await rpc('personalDriveUpload',token,{...p,name:'perfil-'+uid()});if(D.onlineToken!==token||me()?.id!==id)throw Error('A sessão mudou durante o salvamento.');D.driveAssets[id][key]=r.id;queueEncryptedState();return 'drive:'+r.id;}
-async function personalSnapshot(token){const u=me(),id=u.id,signs=D.signs.filter(s=>s.author===id).map(s=>({...s})),categories=(D.profileCategories?.[id]||[]).map(c=>({...c})),profile={name:u.name,handle:u.handle,bio:u.bio||'',privacy:privacyFor(u),preferences:u.preferences||{},photo:await driveAsset(u.photo,token,id)};for(const c of categories)c.cover=await driveAsset(c.cover,token,id);for(const s of signs){s.gif=await driveAsset(s.gif,token,id);delete s.author;s.caption=s.word;}return {profile,categories,signs,saved:(D.saved?.[id]||[]).map(sid=>{const s=D.signs.find(s=>s.id===sid);return s?.globalKey?{globalKey:s.globalKey}:{id:sid};}),followed:(D.followed?.[id]||[]).map(fid=>{const person=D.users.find(u=>u.id===fid);return person?{id:person.serverId||person.id,name:person.name,handle:person.handle,role:person.role,privacy:person.privacy}:null;}).filter(Boolean)};}
-async function hydratePersonalDrive(){const token=D.onlineToken,u=me(),remote=await rpc('personalDriveRead',token);if(D.onlineToken!==token||me()?.id!==u.id)return;personalRevision=remote.revision;personalConflict=false;const data=remote.data;
-  if(data){const pending=D.personalPending?.[u.id];if(pending&&pending.revision!==remote.revision)throw Error('CONFLITO_DE_VERSAO: há alterações locais pendentes e outro dispositivo alterou seu perfil. Os dados locais foram preservados.');if(!pending){Object.assign(u,{photo:data.profile?.photo||u.photo,preferences:data.profile?.preferences||u.preferences});D.settings={...D.settings,...u.preferences};D.profileCategories=D.profileCategories||{};D.profileCategories[u.id]=data.categories||[];D.signs=D.signs.filter(s=>s.author!==u.id);for(const s of data.signs||[])D.signs.push({...s,author:u.id});D.followed=D.followed||{};D.followed[u.id]=(data.followed||[]).map(f=>{let local=D.users.find(p=>(p.serverId||p.id)===f.id);if(!local){local={...f,serverId:f.id};D.users.push(local);}return local.id;});D.saved=D.saved||{};D.saved[u.id]=(data.saved||[]).map(ref=>D.signs.find(s=>ref.globalKey?s.globalKey===ref.globalKey:s.id===ref.id)?.id).filter(Boolean);D.pendingSavedRefs=data.saved||[];}}
-  if(!data&&!u.photo&&u.photoId){const p=await rpc('profilePhoto',token);if(p&&D.onlineToken===token)u.photo=await mediaStore(new Blob([Uint8Array.from(atob(p.data),c=>c.charCodeAt(0))],{type:p.type}));}
-  personalHydratedToken=token;personalLastSignature=personalSignature();queueEncryptedState();if(!data||D.personalPending?.[u.id])await flushPersonalDrive(true);if(u.role==='ADM Principal')rpc('ensureAppArchive',token).catch(e=>personalSyncStatus(e.message));
+async function personalSnapshot(token){const u=me(),id=u.id,signs=D.signs.filter(s=>s.author===id).map(s=>({...s})),categories=(D.profileCategories?.[id]||[]).map(c=>({...c})),profile={name:u.name,handle:u.handle,bio:u.bio||'',privacy:privacyFor(u),preferences:u.preferences||{},photo:await driveAsset(u.photo,token,id)};for(const c of categories)c.cover=await driveAsset(c.cover,token,id);for(const s of signs){s.gif=await driveAsset(s.gif,token,id);delete s.author;s.caption=s.word;}return {profile,categories,signs,saved:[...(D.saved?.[id]||[]).map(sid=>{const s=D.signs.find(s=>s.id===sid);return s?.globalKey?{globalKey:s.globalKey}:{id:sid};}),...(D.pendingSavedRefs||[]).filter(ref=>!D.signs.some(s=>ref.globalKey?s.globalKey===ref.globalKey:s.id===ref.id))],followed:(D.followed?.[id]||[]).map(fid=>{const person=D.users.find(u=>u.id===fid);return person?{id:person.serverId||person.id,name:person.name,handle:person.handle,role:person.role,privacy:person.privacy}:null;}).filter(Boolean)};}
+
+// Comparação de três versões; nunca promove uma revisão antiga sem verificar a base.
+function lsSyncEqual(a,b){
+ if(a===b)return true;
+ if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
+ return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&lsSyncEqual(a[k],b[k]));
 }
-function personalSyncStatus(text){if(/^Salvando no Drive pessoal[.…]*$|^Salvo no Drive pessoal[.…]*$/i.test(String(text).trim())){$('#personalSyncStatus')?.remove();return;}let p=$('#personalSyncStatus');if(!p){p=document.createElement('p');p.id='personalSyncStatus';p.className='gif-sync-note';p.setAttribute('role','status');app.prepend(p);}p.textContent=appText(text);}
-async function flushPersonalDrive(force=false){clearTimeout(personalSyncTimer);const token=D.onlineToken,u=me();if(!u||personalHydratedToken!==token||personalConflict||personalSaving)return;const signature=personalSignature();if(!force&&signature===personalLastSignature)return;personalSaving=true;D.personalPending=D.personalPending||{};D.personalPending[u.id]={revision:personalRevision};queueEncryptedState();try{personalSyncStatus('Salvando no Drive pessoal…');const data=await personalSnapshot(token),r=await rpc('personalDriveSave',token,personalRevision,data);if(D.onlineToken!==token)return;personalRevision=r.revision;personalLastSignature=signature;delete D.personalPending[u.id];queueEncryptedState();personalSyncStatus('Salvo no Drive pessoal.');}catch(e){if(D.onlineToken===token){personalConflict=String(e.message).includes('CONFLITO_DE_VERSAO');personalSyncStatus(e.message+' As alterações locais foram preservadas.');}}finally{personalSaving=false;if(!personalConflict&&D.onlineToken===token&&personalSignature()!==personalLastSignature)personalSyncTimer=setTimeout(()=>flushPersonalDrive(),5000);}}
-const commitBeforePersonalSync=commit;commit=function(change){const result=commitBeforePersonalSync(change);if(result&&personalHydratedToken&&personalHydratedToken===D.onlineToken&&personalSignature()!==personalLastSignature){clearTimeout(personalSyncTimer);personalSyncTimer=setTimeout(()=>flushPersonalDrive(),1000);}return result;};
-window.addEventListener('online',()=>flushPersonalDrive());
+function lsSyncMerge(base,local,remote){
+ const conflicts=[];
+ function merge(b,l,r,path){
+  if(lsSyncEqual(l,r))return l;
+  if(lsSyncEqual(l,b))return r;
+  if(lsSyncEqual(r,b))return l;
+  if(b&&l&&r&&[b,l,r].every(x=>typeof x==='object'&&!Array.isArray(x))){
+   const out=Object.create(null);
+   for(const k of new Set([...Object.keys(b),...Object.keys(l),...Object.keys(r)])){
+    const v=merge(b[k],l[k],r[k],path+'.'+k);if(v!==undefined)out[k]=v;
+   }return out;
+  }
+  if(['.signs','.categories','.saved','.followed'].includes(path)&&[b,l,r].every(Array.isArray)){
+   const key=x=>x&&(path==='.saved'&&x.globalKey?'global:'+x.globalKey:x.id?'id:'+x.id:null);
+   const maps=[b,l,r].map(a=>new Map(a.map(x=>[key(x),x])));
+   if(maps.every((m,i)=>!m.has(null)&&m.size===[b,l,r][i].length)){
+    const out=[];for(const k of new Set([...maps[2].keys(),...maps[1].keys(),...maps[0].keys()])){
+     const v=merge(maps[0].get(k),maps[1].get(k),maps[2].get(k),path+'['+k+']');if(v!==undefined)out.push(v);
+    }return out;
+   }
+  }
+  conflicts.push(path);return l;
+ }
+ return {data:merge(base,local,remote,''),conflicts};
+}
+function lsSyncBase(id,revision,data){D.personalSyncBase=D.personalSyncBase||{};D.personalSyncBase[id]={revision,data};}
+function lsMarkPending(id,revision){D.personalPending=D.personalPending||{};if(!D.personalPending[id])D.personalPending[id]={revision};}
+function lsSyncStatusConflict(){personalSyncStatus('Alterações locais preservadas. Há versões diferentes no Drive. Revise a sincronização antes de substituir dados.');}
+function lsRetryPersonal(){
+ if(!navigator.onLine||!D.onlineToken||personalSaving)return;
+ if(personalHydratedToken===D.onlineToken)flushPersonalDrive(!!D.personalPending?.[me()?.id]||personalConflict);
+ else checkPersonalDrive();
+}
+
+function lsApplyRemotePersonal(u,data){
+ const assets=D.driveAssets?.[u.id]||{},localRef=key=>{if(!String(key||'').startsWith('drive:'))return key;const local=Object.keys(assets).find(k=>'drive:'+assets[k]===key);return local||key;};
+ data=JSON.parse(JSON.stringify(data));
+ if(data.profile&&Object.hasOwn(data.profile,'photo'))data.profile.photo=localRef(data.profile.photo);
+ for(const s of data.signs||[])s.gif=localRef(s.gif);
+ for(const cat of data.categories||[])cat.cover=localRef(cat.cover);
+ Object.assign(u,{photo:data.profile?.photo??u.photo,preferences:data.profile?.preferences||u.preferences});D.settings={...D.settings,...u.preferences};D.profileCategories=D.profileCategories||{};D.profileCategories[u.id]=data.categories||[];D.signs=D.signs.filter(s=>s.author!==u.id);for(const s of data.signs||[])D.signs.push({...s,author:u.id});D.followed=D.followed||{};D.followed[u.id]=(data.followed||[]).map(f=>{let local=D.users.find(p=>(p.serverId||p.id)===f.id);if(!local){local={...f,serverId:f.id};D.users.push(local);}return local.id;});D.saved=D.saved||{};D.saved[u.id]=(data.saved||[]).map(ref=>D.signs.find(s=>ref.globalKey?s.globalKey===ref.globalKey:s.id===ref.id)?.id).filter(Boolean);D.pendingSavedRefs=data.saved||[];}
+async function hydratePersonalDrive(){
+ const token=D.onlineToken,u=me(),remote=await rpc('personalDriveRead',token);
+ if(D.onlineToken!==token||me()?.id!==u.id)return;
+ const pending=D.personalPending?.[u.id],data=remote.data;
+ personalRevision=pending?pending.revision:remote.revision;personalConflict=!!pending&&pending.revision!==remote.revision;
+ if(!pending&&data)lsApplyRemotePersonal(u,data);
+ if(!pending)lsSyncBase(u.id,remote.revision,data);
+ if(!data&&!u.photo&&u.photoId){const p=await rpc('profilePhoto',token);if(p&&D.onlineToken===token)u.photo=await mediaStore(new Blob([Uint8Array.from(atob(p.data),c=>c.charCodeAt(0))],{type:p.type}));}
+ personalHydratedToken=token;personalLastSignature=personalSignature();
+ if(!data||pending)lsMarkPending(u.id,personalRevision);
+ queueEncryptedState();
+ if(pending||!data)personalSyncTimer=setTimeout(()=>flushPersonalDrive(true),0);
+ if(u.role==='ADM Principal')rpc('ensureAppArchive',token).catch(e=>personalSyncStatus(e.message));
+}
+function personalSyncStatus(text){if(/^Salvando no Drive pessoal[.…]*$|^Salvo no Drive pessoal[.…]*$/i.test(String(text).trim())){$('#personalSyncStatus')?.remove();return;}let p=$('#personalSyncStatus');if(!p){p=document.createElement('p');p.id='personalSyncStatus';p.className='gif-sync-note';p.setAttribute('role','status');app.prepend(p);}p.textContent=appText(text);if(personalConflict){const b=document.createElement('button');b.type='button';b.textContent='Tentar sincronizar';b.onclick=lsRetryPersonal;p.append(' ',b);}}
+async function flushPersonalDrive(force=false){
+ clearTimeout(personalSyncTimer);
+ const token=D.onlineToken,u=me();
+ if(!u||personalHydratedToken!==token||personalSaving||!navigator.onLine||personalConflict&&!force)return;
+ const signature=personalSignature(),id=u.id;
+ if(!force&&!D.personalPending?.[id]&&signature===personalLastSignature)return;
+ personalSaving=true;lsMarkPending(id,personalRevision);queueEncryptedState();
+ try{
+  await encryptedStateQueue;if(cacheWriteError)throw cacheWriteError;
+  if(D.onlineToken!==token||me()?.id!==id)return;
+  personalSyncStatus('Salvando no Drive pessoal…');
+  const data=await personalSnapshot(token);
+  if(D.onlineToken!==token||me()?.id!==id||personalSignature()!==signature)return;
+  const remote=await rpc('personalDriveRead',token);
+  if(D.onlineToken!==token||me()?.id!==id||personalSignature()!==signature)return;
+  if(remote.revision!==personalRevision){
+   // Resposta perdida: o servidor pode ter salvo o mesmo conteúdo.
+   if(lsSyncEqual(remote.data,data)){
+    personalRevision=remote.revision;personalConflict=false;personalLastSignature=signature;
+    lsSyncBase(id,personalRevision,data);delete D.personalPending[id];queueEncryptedState();personalSyncStatus('Salvo no Drive pessoal.');return;
+   }
+   const base=D.personalSyncBase?.[id],result=base&&base.revision===personalRevision&&base.data&&remote.data?lsSyncMerge(base.data,data,remote.data):null;
+   if(!result||result.conflicts.length||!['name','handle','bio','privacy'].every(k=>lsSyncEqual(result.data.profile?.[k],data.profile?.[k]))){personalConflict=true;lsSyncStatusConflict();return;}
+   // Preservar cópias antes de substituir qualquer metadado local.
+   await cachePut('_ls_sync_backup:'+id+':'+uid(),await encryptCachedBlob(new Blob([JSON.stringify({local:data,remote:remote.data,base:base.data})],{type:'application/json'})));
+   if(D.onlineToken!==token||me()?.id!==id||personalSignature()!==signature)return;
+   // A aplicação local deve refletir o merge antes de gravar no Drive.
+   lsApplyRemotePersonal(u,result.data);
+   personalRevision=remote.revision;lsSyncBase(id,personalRevision,remote.data);D.personalPending[id]={revision:personalRevision};
+   personalConflict=false;queueEncryptedState();await encryptedStateQueue;if(cacheWriteError)throw cacheWriteError;
+   if(D.onlineToken===token&&me()?.id===id){personalLastSignature='';render();}
+   return; // próxima tentativa recria o snapshot, incluindo edições entretanto realizadas.
+  }
+  const r=await rpc('personalDriveSave',token,personalRevision,data);
+  if(D.onlineToken!==token||me()?.id!==id)return;
+  personalRevision=r.revision;personalConflict=false;personalLastSignature=signature;lsSyncBase(id,r.revision,data);
+  if(personalSignature()===signature)delete D.personalPending[id];else D.personalPending[id]={revision:r.revision};
+  queueEncryptedState();personalSyncStatus('Salvo no Drive pessoal.');
+ }catch(e){if(D.onlineToken===token&&me()?.id===id){
+  if(String(e.message).includes('CONFLITO_DE_VERSAO')){personalConflict=false;personalSyncStatus('Sincronização pendente. Tentando conciliar as versões…');}
+  else personalSyncStatus(e.message+' As alterações locais foram preservadas.');
+ }}finally{
+  personalSaving=false;
+  if(!personalConflict&&D.onlineToken===token&&me()?.id===id&&(D.personalPending?.[id]||personalSignature()!==personalLastSignature))personalSyncTimer=setTimeout(()=>flushPersonalDrive(),5000);
+ }
+}
+const commitBeforePersonalSync=commit;commit=function(change){
+ const result=commitBeforePersonalSync(()=>{change();if(personalHydratedToken&&personalHydratedToken===D.onlineToken&&me()&&personalSignature()!==personalLastSignature)lsMarkPending(me().id,personalRevision);});
+ if(result&&personalHydratedToken&&personalHydratedToken===D.onlineToken&&personalSignature()!==personalLastSignature&&me()){
+  lsMarkPending(me().id,personalRevision);queueEncryptedState();clearTimeout(personalSyncTimer);
+  if(!personalConflict)personalSyncTimer=setTimeout(()=>flushPersonalDrive(),1000);
+ }return result;
+};
+window.addEventListener('online',lsRetryPersonal);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&D.personalPending?.[me()?.id])lsRetryPersonal();});
 async function personalMediaBlob(key){if(String(key).startsWith('drive:')){const p=await rpc('personalDriveMedia',D.onlineToken,key.slice(6));return new Blob([Uint8Array.from(atob(p.data),c=>c.charCodeAt(0))],{type:p.type});}if(String(key).startsWith('media:'))return decryptCachedMedia(await cacheGet(key));if(/^data:image\/(gif|png|jpeg|webp);base64,/.test(String(key))){const [head,data]=key.split(',');return new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type:head.slice(5).split(';')[0]});}return null;}
 gifFingerprint=async function(s){if(s.gifHash)return s.gifHash;const blob=await personalMediaBlob(s.gif);if(!blob)throw Error('Arquivo do GIF indisponível.');const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');};
 onlineGifPayload=async function(s){const blob=await personalMediaBlob(s.gif);if(!blob||blob.size>20*1024*1024)throw Error('GIF indisponível ou maior que 20 MB.');const payload=await photoPayload(blob);return {data:payload.data};};
 storedPhoto=async function(key){const blob=await personalMediaBlob(key);return blob?photoPayload(blob):null;};
-const pullWithPendingSaved=pullOnlineGifs;pullOnlineGifs=async function(token,id){await pullWithPendingSaved(token,id);if(D.onlineToken!==token||me()?.id!==id)return;for(const ref of D.pendingSavedRefs||[]){const sign=D.signs.find(s=>ref.globalKey?s.globalKey===ref.globalKey:s.id===ref.id);if(sign&&!D.saved[id].includes(sign.id))D.saved[id].push(sign.id);}D.pendingSavedRefs=[];queueEncryptedState();};
+const pullWithPendingSaved=pullOnlineGifs;pullOnlineGifs=async function(token,id){await pullWithPendingSaved(token,id);if(D.onlineToken!==token||me()?.id!==id)return;for(const ref of D.pendingSavedRefs||[]){const sign=D.signs.find(s=>ref.globalKey?s.globalKey===ref.globalKey:s.id===ref.id);if(sign&&!D.saved[id].includes(sign.id))D.saved[id].push(sign.id);}D.pendingSavedRefs=(D.pendingSavedRefs||[]).filter(ref=>!D.signs.some(s=>ref.globalKey?s.globalKey===ref.globalKey:s.id===ref.id));queueEncryptedState();};
 const listingWithPreferences=listing;listing=function(){listingWithPreferences();if(page==='home'){const count=$('#count'),type=$('#type'),oldCount=count?.onchange,oldType=type?.onchange;if(count)count.onchange=e=>{oldCount(e);saveAccountPreferences({count:D.settings.count});};if(type)type.onchange=e=>{oldType(e);saveAccountPreferences({type:D.settings.type});};}};
 const settingsWithSyncInfo=openSettings;openSettings=function(){if(me()&&D.onlineToken&&driveValidatedToken!==D.onlineToken)return render();settingsWithSyncInfo();const info=[...$('#profileForm').querySelectorAll('p')].find(p=>p.textContent.includes('GIFs, categorias e listas')||p.textContent.includes('GIFs, categories and lists')||p.textContent.includes('GIFs, las categorías'));if(info)info.textContent=appText('Seu perfil, GIFs, categorias, salvos e perfis acompanhados são sincronizados no seu Drive pessoal.');};
 const headerWithLazyPhoto=updateHeader;updateHeader=function(){headerWithLazyPhoto();const key=me()?.photo;if(key&&(key.startsWith('media:')||key.startsWith('drive:'))&&!mediaURLs.has(key)&&driveValidatedToken===D.onlineToken)warmProtectedMedia(key);};
